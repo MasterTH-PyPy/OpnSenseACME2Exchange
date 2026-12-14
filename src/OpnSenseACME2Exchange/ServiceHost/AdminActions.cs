@@ -145,7 +145,24 @@ public static class AdminActions
         if (!account.Contains('\\') && !account.Contains('@')) account = Environment.UserDomainName + "\\" + account;
         SecurityIdentifier sid;
         try { sid = (SecurityIdentifier)new NTAccount(account).Translate(typeof(SecurityIdentifier)); }
-        catch (IdentityNotMappedException) { throw new InvalidOperationException($"Konto '{account}' wurde nicht gefunden."); }
+        catch (IdentityNotMappedException) when (!account.EndsWith('$') && !account.Contains('@'))
+        {
+            // gMSA ohne "$" eingegeben? Dann mit "$" versuchen.
+            try
+            {
+                sid = (SecurityIdentifier)new NTAccount(account + "$").Translate(typeof(SecurityIdentifier));
+                account += "$";
+            }
+            catch (IdentityNotMappedException)
+            {
+                throw new InvalidOperationException($"Konto '{account}' wurde nicht gefunden (auch nicht als gMSA '{account}$'). " +
+                                                    "Format: DOMÄNE\\konto mit dem NetBIOS-Namen der Domäne.");
+            }
+        }
+        catch (IdentityNotMappedException)
+        {
+            throw new InvalidOperationException($"Konto '{account}' wurde nicht gefunden. Format: DOMÄNE\\konto mit dem NetBIOS-Namen der Domäne.");
+        }
 
         bool gmsa = account.EndsWith('$');
         var password = gmsa ? null : req.Password;
@@ -201,10 +218,27 @@ public static class AdminActions
     {
         var list = replaceExtras ? new AccessList() : AccessList.Load();
         if (!string.IsNullOrWhiteSpace(req.GuiUserSid)) list.Add(new SecurityIdentifier(req.GuiUserSid));
-        foreach (var p in req.ExtraPrincipals.Where(p => !string.IsNullOrWhiteSpace(p)))
+        foreach (var raw in req.ExtraPrincipals.Where(p => !string.IsNullOrWhiteSpace(p)))
         {
-            try { list.Add((SecurityIdentifier)new NTAccount(p.Trim()).Translate(typeof(SecurityIdentifier))); }
-            catch (IdentityNotMappedException) { throw new InvalidOperationException($"Benutzer/Gruppe '{p}' wurde nicht gefunden."); }
+            var p = raw.Trim();
+            if (IsBuiltinAdminName(p))
+            {
+                r.Steps.Add($"'{p}' übersprungen – Administratoren haben immer Zugriff.");
+                continue;
+            }
+            SecurityIdentifier sid;
+            try { sid = (SecurityIdentifier)new NTAccount(p).Translate(typeof(SecurityIdentifier)); }
+            catch (IdentityNotMappedException)
+            {
+                throw new InvalidOperationException($"Benutzer/Gruppe '{p}' wurde nicht gefunden. Nur zusätzliche Domänengruppen/-benutzer eintragen " +
+                                                    "(z.B. DOMÄNE\\IT-Admins) – Administratoren haben ohnehin Zugriff.");
+            }
+            if (sid.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid) || sid.IsWellKnown(WellKnownSidType.LocalSystemSid))
+            {
+                r.Steps.Add($"'{p}' übersprungen – hat ohnehin Zugriff.");
+                continue;
+            }
+            list.Add(sid);
         }
         list.Save();
         DataDirectorySecurity.EnsureProtected(AppPaths.DataDirectory);
@@ -212,22 +246,86 @@ public static class AdminActions
         if (replaceExtras) r.Message = "Zugriff aktualisiert – gilt ab der nächsten Verbindung.";
     }
 
+    /// <summary>Was nicht mit nach "Programme" soll: Laufzeitdaten, Logs, Debug-Symbole.</summary>
+    private static bool IsRuntimeData(string relative)
+    {
+        var name = Path.GetFileName(relative);
+        var first = relative.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)[0];
+        return first.Equals("Logs", StringComparison.OrdinalIgnoreCase)
+               || name.Equals("config.dat", StringComparison.OrdinalIgnoreCase)
+               || name.StartsWith("config.dat.", StringComparison.OrdinalIgnoreCase)
+               || name.Equals("key.bin", StringComparison.OrdinalIgnoreCase)
+               || name.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Kopiert das Programm nach "Programme". Single-File-Publish: nur die EXE.
+    /// Normaler Build (EXE + OpnSenseACME2Exchange.dll + Abhängigkeiten): das ganze Programmverzeichnis.
+    /// </summary>
+    /// <summary>Lokale Administratorengruppe in gängigen Schreibweisen/Sprachen (wird fest per SID berechtigt).</summary>
+    private static bool IsBuiltinAdminName(string name)
+    {
+        var n = name.Trim();
+        var slash = n.LastIndexOf('\\');
+        if (slash >= 0)
+        {
+            var prefix = n[..slash];
+            // nur lokale/vordefinierte Präfixe – eine gleichnamige Domänengruppe wäre etwas anderes
+            if (!(prefix.Equals("BUILTIN", StringComparison.OrdinalIgnoreCase) || prefix.Equals("VORDEFINIERT", StringComparison.OrdinalIgnoreCase)
+                  || prefix.Equals(".", StringComparison.Ordinal) || prefix.Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase)))
+                return false;
+            n = n[(slash + 1)..];
+        }
+        return n.Equals("Administrators", StringComparison.OrdinalIgnoreCase) || n.Equals("Administratoren", StringComparison.OrdinalIgnoreCase);
+    }
+
     private static void CopyExecutable(string? source, AdminResult r)
     {
         if (string.IsNullOrWhiteSpace(source) || !File.Exists(source)) throw new FileNotFoundException("Programmdatei nicht gefunden.", source);
         Directory.CreateDirectory(AppPaths.InstallDirectory);
-        if (string.Equals(Path.GetFullPath(source), Path.GetFullPath(AppPaths.InstalledExe), StringComparison.OrdinalIgnoreCase))
+        var sourceDir = Path.GetDirectoryName(Path.GetFullPath(source))!;
+        if (string.Equals(sourceDir.TrimEnd('\\'), Path.GetFullPath(AppPaths.InstallDirectory).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
         {
             r.Steps.Add($"Programm liegt bereits in {AppPaths.InstallDirectory}.");
             return;
         }
-        // Kurz warten, falls der gerade gestoppte Dienst die Datei noch hält
-        for (int i = 0; ; i++)
+
+        var mainDll = Path.Combine(sourceDir, Path.GetFileNameWithoutExtension(AppPaths.ExeName) + ".dll");
+        bool singleFile = !File.Exists(mainDll);
+        var files = singleFile
+            ? new List<string> { Path.GetFullPath(source) }
+            : Directory.EnumerateFiles(sourceDir, "*", SearchOption.AllDirectories)
+                .Where(f => !IsRuntimeData(Path.GetRelativePath(sourceDir, f)))
+                .ToList();
+
+        if (!singleFile)
         {
-            try { File.Copy(source, AppPaths.InstalledExe, overwrite: true); break; }
-            catch (IOException) when (i < 10) { Thread.Sleep(1000); }
+            // Reste einer früheren Installation entfernen (z.B. alte DLL-Versionen), Laufzeitdaten bleiben
+            foreach (var old in Directory.EnumerateFiles(AppPaths.InstallDirectory, "*", SearchOption.AllDirectories).ToList())
+            {
+                var rel = Path.GetRelativePath(AppPaths.InstallDirectory, old);
+                if (IsRuntimeData(rel) || File.Exists(Path.Combine(sourceDir, rel))) continue;
+                try { File.Delete(old); } catch { /* gesperrt – egal */ }
+            }
         }
-        r.Steps.Add($"Programm nach {AppPaths.InstalledExe} kopiert.");
+
+        foreach (var file in files)
+        {
+            var target = singleFile ? AppPaths.InstalledExe : Path.Combine(AppPaths.InstallDirectory, Path.GetRelativePath(sourceDir, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            // Kurz warten, falls der gerade gestoppte Dienst die Datei noch hält
+            for (int i = 0; ; i++)
+            {
+                try { File.Copy(file, target, overwrite: true); break; }
+                catch (IOException) when (i < 10) { Thread.Sleep(1000); }
+            }
+        }
+
+        if (!File.Exists(AppPaths.InstalledExe))
+            throw new FileNotFoundException("Nach dem Kopieren fehlt die Programmdatei.", AppPaths.InstalledExe);
+        r.Steps.Add(singleFile
+            ? $"Programm nach {AppPaths.InstalledExe} kopiert (Single-File)."
+            : $"Programm nach {AppPaths.InstallDirectory} kopiert ({files.Count} Dateien, normaler Build).");
     }
 
     /// <summary>Übernimmt config.dat/key.bin aus Version 1.0.x (lagen neben der EXE).</summary>
