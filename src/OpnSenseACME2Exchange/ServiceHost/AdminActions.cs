@@ -258,10 +258,6 @@ public static class AdminActions
                || name.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>
-    /// Kopiert das Programm nach "Programme". Single-File-Publish: nur die EXE.
-    /// Normaler Build (EXE + OpnSenseACME2Exchange.dll + Abhängigkeiten): das ganze Programmverzeichnis.
-    /// </summary>
     /// <summary>Lokale Administratorengruppe in gängigen Schreibweisen/Sprachen (wird fest per SID berechtigt).</summary>
     private static bool IsBuiltinAdminName(string name)
     {
@@ -279,6 +275,10 @@ public static class AdminActions
         return n.Equals("Administrators", StringComparison.OrdinalIgnoreCase) || n.Equals("Administratoren", StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// Kopiert das Programm nach "Programme". Single-File-Publish: nur die EXE.
+    /// Normaler Build (EXE + OpnSenseACME2Exchange.dll + Abhängigkeiten): das ganze Programmverzeichnis.
+    /// </summary>
     private static void CopyExecutable(string? source, AdminResult r)
     {
         if (string.IsNullOrWhiteSpace(source) || !File.Exists(source)) throw new FileNotFoundException("Programmdatei nicht gefunden.", source);
