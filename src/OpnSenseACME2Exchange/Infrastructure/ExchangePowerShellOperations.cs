@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Security.Principal;
 using System.Text.Json.Nodes;
 using OpnSenseACME2Exchange.Core.Config;
 using OpnSenseACME2Exchange.Core.Exchange;
@@ -127,7 +128,12 @@ public sealed class ExchangePowerShellOperations : IExchangeOperations
                 Log.Debug($"[{Identity(server)}] Verbindung über {uri} fehlgeschlagen: {ex.Message}");
             }
         }
-        throw new InvalidOperationException("Keine Remote-PowerShell-Verbindung möglich – " + string.Join(" | ", errors));
+        var hint = _cred.UseCurrentUser && WindowsIdentity.GetCurrent().Name.EndsWith('$')
+            ? " HINWEIS: Der Dienst läuft als gMSA/Computerkonto – Exchange erlaubt dafür keine Remote-PowerShell. " +
+              "Dienst unter einem normalen Domänen-Dienstkonto installieren oder im Reiter Exchange 'Anderes Konto' setzen."
+            : "";
+        throw new InvalidOperationException($"Keine Remote-PowerShell-Verbindung möglich ({AccountDescription()}) – " +
+                                            string.Join(" | ", errors) + hint);
     }
 
     public IReadOnlyList<ExchangeCertInfo> GetCertificates(ExchangeServerEntry server, CancellationToken ct)
@@ -279,7 +285,8 @@ public sealed class ExchangePowerShellOperations : IExchangeOperations
         foreach (var port in new[] { 80, 443 })
             r.Steps.Add(new ConnectionStep($"TCP {port}", TcpOpen(server.Fqdn, port, 3000, out var err), err));
 
-        // 4) Remote-PowerShell + Zertifikate
+        // 4) Remote-PowerShell + Zertifikatsspeicher
+        List<ExchangeCertInfo>? certs = null;
         try
         {
             const string body = """
@@ -290,32 +297,63 @@ public sealed class ExchangePowerShellOperations : IExchangeOperations
             var res = Exec(server, body, new(), TimeSpan.FromMinutes(2), ct);
             r.WorkingPowerShellUri = server.PowerShellUri;
             r.ServerVersion = res?["Version"]?.GetValue<string>();
-            var certs = ParseCerts(res?["Certs"]);
-            r.CurrentIisCertificate = certs.Where(c => c.HasService("IIS")).OrderByDescending(c => c.NotAfter).FirstOrDefault();
+            certs = ParseCerts(res?["Certs"]);
             if (r.ServerVersion != null) server.Version = r.ServerVersion;
-            r.Steps.Add(new ConnectionStep("Remote-PowerShell", true, $"{server.PowerShellUri} – {r.ServerVersion}"));
-            r.Steps.Add(new ConnectionStep("Zertifikate", true, r.CurrentIisCertificate == null
-                ? $"{certs.Count} im Store, keins für IIS aktiv"
-                : $"{certs.Count} im Store, IIS: {r.CurrentIisCertificate.Thumbprint} bis {r.CurrentIisCertificate.NotAfter:dd.MM.yyyy}"));
-            if (r.CurrentIisCertificate != null)
-                server.CurrentCertificate = $"{r.CurrentIisCertificate.Thumbprint} bis {r.CurrentIisCertificate.NotAfter:dd.MM.yyyy}";
+            r.Steps.Add(new ConnectionStep("Remote-PowerShell", true, $"{server.PowerShellUri} – {r.ServerVersion} – {AccountDescription()}"));
         }
         catch (Exception ex)
         {
             r.Steps.Add(new ConnectionStep("Remote-PowerShell", false, Log.Describe(ex)));
         }
 
-        // 5) Was liefert IIS tatsächlich aus?
-        try
+        // 5) Was liefert IIS tatsächlich aus? (maßgeblich – das Kennzeichen W tragen oft mehrere Zertifikate)
+        string? presented = null, tlsError = null;
+        try { presented = _probe.GetPresentedThumbprint(server.Fqdn, 443, externalHostname, TimeSpan.FromSeconds(8)); }
+        catch (Exception ex) { tlsError = (ex.InnerException ?? ex).Message; }
+
+        if (certs != null)
         {
-            var presented = _probe.GetPresentedThumbprint(server.Fqdn, 443, externalHostname, TimeSpan.FromSeconds(8));
-            var match = r.CurrentIisCertificate == null || string.Equals(presented, r.CurrentIisCertificate.Thumbprint, StringComparison.OrdinalIgnoreCase);
-            r.Steps.Add(new ConnectionStep("TLS 443", match, match ? presented ?? "" : $"präsentiert {presented}, gebunden {r.CurrentIisCertificate!.Thumbprint}"));
+            if (certs.Count == 0)
+                r.Steps.Add(new ConnectionStep("Zertifikate", false, ActiveCertificate.EmptyListHint));
+            else
+            {
+                r.CurrentIisCertificate = ActiveCertificate.Find(certs, "IIS", externalHostname, presented);
+                r.Steps.Add(new ConnectionStep("Zertifikate", true, r.CurrentIisCertificate == null
+                    ? $"{certs.Count} im Store, keins für IIS aktiv"
+                    : $"{certs.Count} im Store, IIS: {r.CurrentIisCertificate.Subject} ({r.CurrentIisCertificate.Thumbprint}) bis {r.CurrentIisCertificate.NotAfter:dd.MM.yyyy}"));
+                if (r.CurrentIisCertificate != null)
+                    server.CurrentCertificate = $"{r.CurrentIisCertificate.Thumbprint} bis {r.CurrentIisCertificate.NotAfter:dd.MM.yyyy}";
+            }
         }
-        catch (Exception ex) { r.Steps.Add(new ConnectionStep("TLS 443", false, ex.Message)); }
+
+        if (tlsError != null)
+            r.Steps.Add(new ConnectionStep("TLS 443", false, tlsError));
+        else if (presented == null)
+            r.Steps.Add(new ConnectionStep("TLS 443", false, "kein Zertifikat erhalten"));
+        else if (certs == null || certs.Count == 0)
+            r.Steps.Add(new ConnectionStep("TLS 443", true, presented));
+        else
+        {
+            var inStore = certs.Any(c => c.Thumbprint.Equals(presented, StringComparison.OrdinalIgnoreCase));
+            r.Steps.Add(new ConnectionStep("TLS 443", inStore, inStore
+                ? $"IIS liefert {presented} aus"
+                : $"IIS liefert {presented} aus – nicht im Exchange-Zertifikatsspeicher (vorgeschalteter Proxy/Load-Balancer oder falsche IIS-Bindung?)"));
+        }
 
         Log.Info($"[{name}] Verbindungstest: {r.Summary}");
         return r;
+    }
+
+    /// <summary>Mit welchem Konto die Verbindung aufgebaut wird (ohne Passwort) – für Log und Fehlermeldungen.</summary>
+    private string AccountDescription()
+    {
+        if (_cred.UseCurrentUser)
+        {
+            string me;
+            try { me = WindowsIdentity.GetCurrent().Name; } catch { me = Environment.UserDomainName + "\\" + Environment.UserName; }
+            return $"angemeldet als Dienstkonto {me}";
+        }
+        return $"angemeldet als '{_cred.Username}' (Anderes Konto, {_cred.Authentication})";
     }
 
     private static bool TcpOpen(string host, int port, int timeoutMs, out string detail)

@@ -157,7 +157,16 @@ public sealed class FakeExchange : IExchangeOperations, ITlsProbe
     private List<ExchangeCertInfo> Store(ExchangeServerEntry s)
     {
         if (Broken.Contains(s.Fqdn)) throw new InvalidOperationException("WinRM nicht erreichbar");
-        if (!Stores.TryGetValue(s.Fqdn, out var list)) Stores[s.Fqdn] = list = new List<ExchangeCertInfo>();
+        if (!Stores.TryGetValue(s.Fqdn, out var list))
+        {
+            // Wie ein frisch installierter Exchange-Server: selbstsigniertes Zertifikat (5 Jahre) mit IIS+SMTP
+            var name = s.Fqdn.Split('.')[0].ToUpperInvariant();
+            Stores[s.Fqdn] = list = new List<ExchangeCertInfo>
+            {
+                new(("SELF" + name).PadRight(40, '0'), "CN=" + name, "CN=" + name, null,
+                    DateTime.Now.AddDays(-10), DateTime.Now.AddYears(5), new[] { "IIS", "SMTP" }, new[] { name, s.Fqdn }, true)
+            };
+        }
         return list;
     }
 

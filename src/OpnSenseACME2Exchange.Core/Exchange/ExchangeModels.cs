@@ -71,7 +71,7 @@ public static class CertDecision
     /// Getauscht wird nur, wenn es wirklich neuer ist – oder das aktive Zertifikat den Hostnamen nicht abdeckt bzw. abgelaufen ist.
     /// </summary>
     public static DeployDecision Decide(CertificateInfo candidate, IReadOnlyList<ExchangeCertInfo> installed,
-        IReadOnlyList<string> requestedServices, string hostname, DateTime now)
+        IReadOnlyList<string> requestedServices, string hostname, DateTime now, string? presentedThumbprint = null)
     {
         if (requestedServices.Count == 0)
             return new DeployDecision(DeployAction.Skip, "Keine Exchange-Dienste ausgewählt.", null);
@@ -87,10 +87,10 @@ public static class CertDecision
                 ? new DeployDecision(DeployAction.Skip, "Zertifikat ist bereits installiert und für alle Dienste aktiv.", null)
                 : new DeployDecision(DeployAction.EnableOnly,
                     $"Zertifikat ist installiert, aber nicht aktiv für: {string.Join(",", missing)}.",
-                    Active(installed, primary, candidate.Thumbprint));
+                    ActiveCertificate.Find(installed, primary, hostname, presentedThumbprint, candidate.Thumbprint));
         }
 
-        var active = Active(installed, primary, null);
+        var active = ActiveCertificate.Find(installed, primary, hostname, presentedThumbprint);
         if (active == null)
             return new DeployDecision(DeployAction.Deploy, $"Kein aktives Zertifikat für {primary} gefunden.", null);
 
@@ -111,12 +111,6 @@ public static class CertDecision
             $"Aktives Zertifikat ist gleich neu oder neuer (Ablauf {active.NotAfter:dd.MM.yyyy}, OPNsense {candidate.NotAfter:dd.MM.yyyy}).", null);
     }
 
-    private static ExchangeCertInfo? Active(IReadOnlyList<ExchangeCertInfo> installed, string service, string? exceptThumbprint) =>
-        installed
-            .Where(c => c.HasService(service))
-            .Where(c => exceptThumbprint == null || !c.Thumbprint.Equals(exceptThumbprint, StringComparison.OrdinalIgnoreCase))
-            .OrderByDescending(c => c.NotAfter)
-            .FirstOrDefault();
 
     /// <summary>
     /// Ein ersetztes Zertifikat darf nur entfernt werden, wenn es eine ältere Version desselben Zertifikats ist

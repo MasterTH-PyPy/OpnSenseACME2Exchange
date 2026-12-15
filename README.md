@@ -4,11 +4,11 @@ Holt das ACME-Zertifikat aus dem **HAProxy der OPNsense** und verteilt es auf **
 
 Die Lösung besteht aus **einer EXE in zwei Rollen**:
 
-- **Windows-Dienst**: Er erledigt alle Arbeit unter einem Dienstkonto (Domänenkonto oder gMSA): SSH zur OPNsense, AD-Abfrage, Exchange-Remote-PowerShell, Tests, Läufe und den täglichen Zeitplan. Er hält Konfiguration und Geheimnisse.
+- **Windows-Dienst**: Er erledigt alle Arbeit unter einem normalen Domänen-Dienstkonto: SSH zur OPNsense, AD-Abfrage, Exchange-Remote-PowerShell, Tests, Läufe und den täglichen Zeitplan. Er hält Konfiguration und Geheimnisse.
 - **GUI**: reine Bedienoberfläche. Sie schickt Einstellungen und Befehle über eine Named Pipe an den Dienst und zeigt Status, Ergebnisse und Logs live an. Admins an der GUI brauchen **keine** Exchange-Rechte.
 
 ```
- Admin-PC / Server                         Server (Dienst, Konto z.B. CORP\gmsa-acme$)
+ Admin-PC / Server                         Server (Dienst, Konto z.B. CORP\svc-acme)   
 ┌──────────────────┐  Named Pipe (ACL)   ┌──────────────────────────────────────────────┐
 │ GUI              │ ──────────────────► │ OpnSenseACME2Exchange-Dienst                 │
 │ (Befehle, Status,│ ◄────────────────── │  ├─ SSH ──► OPNsense-Cluster (CARP-Failover) │
@@ -31,7 +31,7 @@ Die Bilder erzeugt die CI bei jedem Build automatisch mit Demodaten (`OpnSenseAC
 ## Installation
 
 1. EXE starten und den Reiter **Dienst** öffnen.
-2. Ein Dienstkonto angeben, z.B. `CORP\gmsa-acme$` (Passwort leer lassen) oder `CORP\svc-acme` mit Passwort. Optional eine AD-Gruppe für den GUI-Zugriff eintragen (z.B. `CORP\IT-Admins`).
+2. Ein normales Domänen-Dienstkonto mit Passwort angeben, z.B. `CORP\svc-acme`. Optional eine AD-Gruppe für den GUI-Zugriff eintragen (z.B. `CORP\IT-Admins`).
 3. **Installieren** klicken und die UAC-Abfrage bestätigen. Der Installer erledigt Folgendes:
    - kopiert die EXE nach `C:\Program Files\OpnSenseACME2Exchange\`
    - legt den Dienst an: automatischer, verzögerter Start; Neustart nach 1/1/5 Minuten bei Fehlern
@@ -45,9 +45,14 @@ Mit **Programm aktualisieren** wird eine neuere EXE übernommen (Stoppen, Kopier
 
 ### Dienstkonto
 
-- Exchange-RBAC: *Organization Management* oder *Server Management*.
-- Leserechte im AD (Standard für Domänenkonten).
-- Bei **gMSA** muss der Server das Passwort abrufen dürfen: `Set-ADServiceAccount <gmsa> -PrincipalsAllowedToRetrieveManagedPassword <Server>$`.
+- **Normales Domänen-Benutzerkonto**, kein gMSA: Exchange erlaubt Remote-PowerShell nur für Benutzerobjekte. Ein gMSA ist technisch ein Computerobjekt und wird abgewiesen, egal welche Rollen es hat. Läuft der Dienst trotzdem als gMSA, muss im Reiter Exchange „Anderes Konto“ gesetzt sein.
+- Exchange-RBAC, am sparsamsten über eine eigene Rollengruppe:
+  ```powershell
+  New-RoleGroup -Name "ACME-Zertifikate" -Roles "Exchange Server Certificates","View-Only Configuration" -Members svc-acme
+  ```
+  *Organization Management* geht auch, ist aber mehr als nötig.
+- Leserechte im AD (Standard für Domänenkonten). „Als Dienst anmelden“ setzt der Installer selbst.
+- Härtung: Das Konto per GPO von „Lokal anmelden“ und „Anmelden über Remotedesktopdienste“ ausschließen.
 - Für die optionale Funktion „iisreset bei Abweichung“ zusätzlich lokale Adminrechte auf den Exchange-Servern (WinRM 5985).
 
 ### GUI auf einem anderen Rechner
@@ -118,7 +123,7 @@ OpnSenseACME2Exchange.exe --run [--dry-run]   Diagnose-Lauf ohne Dienst (Exitcod
 
 ```
 dotnet build OpnSenseACME2Exchange.sln -c Release
-dotnet run --project tests/OpnSenseACME2Exchange.Tests      # 49 Logik-Tests (laufen auch unter Linux)
+dotnet run --project tests/OpnSenseACME2Exchange.Tests      # 52 Logik-Tests (laufen auch unter Linux)
 ```
 
 Die gesamte Fachlogik (Parser, Zertifikate, Entscheidung, Engine, **Dienstkern und Protokoll**) liegt in `OpnSenseACME2Exchange.Core` ohne externe Abhängigkeiten. Die GitHub Action baut auf `windows-latest`.

@@ -115,7 +115,71 @@ internal static class UiKit
             EditMode = DataGridViewEditMode.EditOnKeystrokeOrF2
         };
         g.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize;
+        g.ClipboardCopyMode = DataGridViewClipboardCopyMode.EnableWithoutHeaderText; // Strg+C kopiert die markierten Zellen
+        g.ShowCellToolTips = true;
+        g.CellToolTipTextNeeded += (_, e) =>
+        {
+            if (e.RowIndex < 0 || e.ColumnIndex < 0) return;
+            var text = g.Rows[e.RowIndex].Cells[e.ColumnIndex].Value?.ToString();
+            if (!string.IsNullOrEmpty(text) && text.Length > 40) e.ToolTipText = WrapForTooltip(text);
+        };
         return g;
+    }
+
+    /// <summary>Lange Meldungen für Tooltips an Trennstellen umbrechen.</summary>
+    public static string WrapForTooltip(string text, int width = 110)
+    {
+        var parts = text.Replace(" | ", "\n").Replace("; ", ";\n").Split('\n');
+        var sb = new System.Text.StringBuilder();
+        foreach (var part in parts)
+        {
+            var line = part;
+            while (line.Length > width)
+            {
+                var cut = line.LastIndexOf(' ', width);
+                if (cut < width / 2) cut = width;
+                sb.AppendLine(line[..cut].TrimEnd());
+                line = line[cut..].TrimStart();
+            }
+            sb.AppendLine(line);
+        }
+        return sb.ToString().TrimEnd();
+    }
+
+    /// <summary>Doppelklick auf eine schreibgeschützte Zelle zeigt den vollen Text (markier- und kopierbar).</summary>
+    public static void ShowFullTextOnDoubleClick(DataGridView g, Form owner)
+    {
+        g.CellDoubleClick += (_, e) =>
+        {
+            if (e.RowIndex < 0 || e.ColumnIndex < 0) return;
+            var cell = g.Rows[e.RowIndex].Cells[e.ColumnIndex];
+            if (!cell.ReadOnly && !g.Columns[e.ColumnIndex].ReadOnly) return;
+            var text = cell.Value?.ToString();
+            if (string.IsNullOrEmpty(text) || text.Length <= 40) return;
+            ShowText(owner, $"{g.Columns[e.ColumnIndex].HeaderText} – {g.Rows[e.RowIndex].Cells[1].Value}", text);
+        };
+    }
+
+    public static void ShowText(Form owner, string title, string text)
+    {
+        using var f = new Form
+        {
+            Text = title, Icon = owner.Icon, StartPosition = FormStartPosition.CenterParent,
+            Size = new Size(900, 420), MinimizeBox = false, ShowInTaskbar = false, Font = owner.Font
+        };
+        var box = new TextBox
+        {
+            Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, WordWrap = true,
+            Font = MonoFont, BackColor = SystemColors.Window, Text = WrapForTooltip(text, 140).Replace("\r\n", "\n").Replace("\n", Environment.NewLine)
+        };
+        var copy = Btn("In Zwischenablage kopieren", (_, _) => Clipboard.SetText(text));
+        var close = Btn("Schließen", (_, _) => f.Close());
+        var bar = Flow(copy, close);
+        bar.Dock = DockStyle.Bottom;
+        bar.Padding = new Padding(6);
+        f.Controls.Add(box);
+        f.Controls.Add(bar);
+        f.ShowDialog(owner);
     }
 
     public static DataGridViewTextBoxColumn Col(string name, string header, float weight, bool readOnly = false) => new()

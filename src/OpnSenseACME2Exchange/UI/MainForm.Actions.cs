@@ -513,6 +513,14 @@ partial class MainForm
 
         if (action == AdminAction.Install)
         {
+            if (req.Account.EndsWith('$') &&
+                MessageBox.Show(this,
+                    $"'{req.Account}' ist ein gMSA (bzw. Computerkonto).\n\n" +
+                    "Exchange erlaubt für gMSA keine Remote-PowerShell – Zertifikate abfragen und tauschen schlägt dann fehl.\n" +
+                    "Empfohlen: ein normales Domänen-Dienstkonto (z.B. DOMÄNE\\svc-acme) mit Passwort.\n\n" +
+                    "Nur fortfahren, wenn im Reiter Exchange 'Anderes Konto' mit einem Benutzerkonto gesetzt ist.\n\nTrotzdem mit dem gMSA installieren?",
+                    "Dienstkonto", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                return;
             if (req.Account.Length == 0 &&
                 MessageBox.Show(this,
                     "Ohne Dienstkonto läuft der Dienst als LocalSystem und spricht Exchange als Computerkonto an – das hat normalerweise keine Exchange-Rechte.\n\n" +

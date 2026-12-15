@@ -128,6 +128,7 @@ partial class MainForm
         _gridNodes.Columns.Add(Col("Port", "Port", 7));
         _gridNodes.Columns.Add(Col("HostKey", "SSH-Hostkey (SHA256)", 30, readOnly: true));
         _gridNodes.Columns.Add(Col("Status", "Status", 40, readOnly: true));
+        ShowFullTextOnDoubleClick(_gridNodes, this);
 
         _btnTestNodes = Btn("Verbindung testen", async (_, _) => await TestNodesAsync());
         _btnResetHostKey = Btn("Hostkey der Auswahl zurücksetzen", async (_, _) => await ResetHostKeysAsync());
@@ -418,9 +419,9 @@ partial class MainForm
 
         _lblSvcInstalled = Lbl("–");
         _txtSvcAccount = Txt(260);
-        _txtSvcAccount.PlaceholderText = @"DOMÄNE\gmsa-acme$  oder  DOMÄNE\svc-acme";
+        _txtSvcAccount.PlaceholderText = @"DOMÄNE\svc-acme  (normales Domänenkonto, kein gMSA)";
         _txtSvcPassword = Txt(200, password: true);
-        _txtSvcPassword.PlaceholderText = "bei gMSA leer lassen";
+        _txtSvcPassword.PlaceholderText = "Passwort des Dienstkontos";
         _txtSvcAccess = Txt(360);
         _txtSvcAccess.PlaceholderText = @"optional, z.B. DOMÄNE\IT-Admins (kommagetrennt)";
 

@@ -1,3 +1,4 @@
+using OpnSenseACME2Exchange.Core.Certificates;
 using System.IO.Pipes;
 using OpnSenseACME2Exchange.Core.Config;
 using OpnSenseACME2Exchange.Core.Engine;
@@ -439,6 +440,65 @@ public static class ServiceTests
 
             var tests = Payload<List<ServerTestDto>>(Call(core, Commands.TestServers, new TestServersRequest(new List<string>())));
             Assert.True(tests.All(t => t.Steps.Any(st => st.Name == "URLs")), "URL-Schritt im Verbindungstest");
+        });
+
+        test("Aktives IIS-Zertifikat: W bei selbstsigniert + echtem (Fall: selbstsigniertes + echtes Zertifikat mit W)", () =>
+        {
+            ExchangeCertInfo C(string tp, string subject, string issuer, int years, string services, params string[] domains) =>
+                new(tp, subject, issuer, null, DateTime.Now.AddDays(-30), DateTime.Now.AddYears(years).AddDays(years == 0 ? 60 : 0),
+                    ExchangeCertInfo.ParseServices(services), domains, true);
+            var installed = new List<ExchangeCertInfo>
+            {
+                C("1111AAAA2222BBBB3333CCCC4444DDDD5555EEEE", "CN=EXCH01", "CN=EXCH01", 5, "IMAP, POP, IIS, SMTP", "EXCH01", "EXCH01.corp.local"),
+                C("2222AAAA3333BBBB4444CCCC5555DDDD6666EEEE", "CN=WMSvc-SHA2-EXCH01", "CN=WMSvc-SHA2-EXCH01", 10, "None", "WMSvc-SHA2-EXCH01"),
+                C("AAAA1111BBBB2222CCCC3333DDDD4444EEEE5555", "CN=mail.example.de", "CN=R13, O=Let's Encrypt", 0, "IIS, SMTP",
+                    "mail.example.de", "autodiscover.example.de", "outlook.example.de", "webmail.example.de"),
+                C("3333AAAA4444BBBB5555CCCC6666DDDD7777EEEE", "CN=Microsoft Exchange Server Auth Certificate", "CN=Microsoft Exchange Server Auth Certificate", 5, "SMTP")
+            };
+            const string host = "mail.example.de";
+            Assert.Equal("AAAA1111BBBB2222CCCC3333DDDD4444EEEE5555", ActiveCertificate.Find(installed, "IIS", host, null)!.Thumbprint,
+                "ohne TLS: echtes vor selbstsigniertem trotz kürzerer Laufzeit");
+            Assert.Equal("1111AAAA2222BBBB3333CCCC4444DDDD5555EEEE",
+                ActiveCertificate.Find(installed, "IIS", host, "1111aaaa2222bbbb3333cccc4444dddd5555eeee")!.Thumbprint, "TLS-Ergebnis hat Vorrang");
+            Assert.Equal("AAAA1111BBBB2222CCCC3333DDDD4444EEEE5555",
+                ActiveCertificate.Find(installed, "IIS", host, "DEADBEEF")!.Thumbprint, "unbekannter TLS-Thumbprint -> Heuristik");
+
+            var candidate = new CertificateInfo("CN=mail.example.de", "CN=R13", "AAAA1111BBBB2222CCCC3333DDDD4444EEEE5555", "01",
+                DateTime.Now.AddDays(-30), DateTime.Now.AddDays(60), new[] { host }, "RSA 2048", true, 1);
+            Assert.Equal(DeployAction.Skip, CertDecision.Decide(candidate, installed, new[] { "IIS" }, host, DateTime.Now, "AAAA1111BBBB2222CCCC3333DDDD4444EEEE5555").Action,
+                "schon aktiv -> kein Tausch");
+            var newer = candidate with { Thumbprint = "1111111111111111111111111111111111111111", NotAfter = DateTime.Now.AddDays(89) };
+            var d = CertDecision.Decide(newer, installed, new[] { "IIS" }, host, DateTime.Now, "AAAA1111BBBB2222CCCC3333DDDD4444EEEE5555");
+            Assert.Equal(DeployAction.Deploy, d.Action, "neueres Zertifikat -> tauschen");
+            Assert.Equal("AAAA1111BBBB2222CCCC3333DDDD4444EEEE5555", d.ReplacedCertificate!.Thumbprint, "ersetzt wird das echte, nicht das selbstsignierte");
+            var older = candidate with { Thumbprint = "2222222222222222222222222222222222222222", NotAfter = DateTime.Now.AddDays(30) };
+            Assert.Equal(DeployAction.Skip, CertDecision.Decide(older, installed, new[] { "IIS" }, host, DateTime.Now, null).Action,
+                "älteres Zertifikat -> kein Tausch, auch ohne TLS (selbstsigniertes 5 Jahre zählt nicht)");
+        });
+
+        test("Engine: leere Zertifikatsliste -> Fehler, nichts importiert", () =>
+        {
+            var (cfg, opn, ex, _, _) = scenario();
+            ex.Stores["exch1.corp.local"] = new();
+            var r = new DeployEngine(cfg, new OpnSenseCertificateSource(cfg.OpnSense, opn), ex, ex, (_, _) => { })
+                { VerifyDelay = TimeSpan.Zero, RetryDelay = TimeSpan.Zero }.Run(false, CancellationToken.None);
+            var s1 = r.Servers.Single(x => x.Server == "EXCH1");
+            Assert.Equal(ServerOutcome.Failed, s1.Outcome, "Fehler");
+            Assert.True(s1.Details.Contains("Auth-Zertifikat"), "Hinweis auf Auth-Zertifikat: " + s1.Details);
+            Assert.False(ex.Calls.Contains("Import exch1.corp.local"), "nicht importiert");
+            Assert.Equal(ServerOutcome.Ok, r.Servers.Single(x => x.Server == "EXCH2").Outcome, "anderer Server normal");
+        });
+
+        test("Exchange-Version aus AD/AdminDisplayVersion, ECC-Hinweis nur bei Altversionen", () =>
+        {
+            Assert.Equal((15, 2, 2956), ExchangeVersion.Parse("Version 15.2 (Build 32956.4)")!.Value, "AD +30000");
+            Assert.Equal((15, 2, 1748), ExchangeVersion.Parse("Version 15.2 (Build 1748.10)")!.Value, "AdminDisplayVersion");
+            Assert.True(ExchangeVersion.SupportsEccByDefault("Version 15.2 (Build 32956.4)"), "SE CU1");
+            Assert.False(ExchangeVersion.SupportsEccByDefault("Version 15.2 (Build 31748.10)"), "2019 CU15");
+            Assert.False(ExchangeVersion.SupportsEccByDefault(null), "unbekannt");
+            var ecc = new CertificateInfo("CN=x", "CN=y", "AB", "1", DateTime.Now.AddDays(-1), DateTime.Now.AddDays(80), new[] { "mail.example.de" }, "ECDSA 384", true, 1);
+            Assert.True(CertificateValidator.Validate(ecc, new[] { "mail.example.de" }, DateTime.Now).Warnings.Any(w => w.Contains("ECDSA")), "Standard warnt");
+            Assert.False(CertificateValidator.Validate(ecc, new[] { "mail.example.de" }, DateTime.Now, warnEcc: false).Warnings.Any(w => w.Contains("ECDSA")), "nur SE CU1+ -> kein Hinweis");
         });
 
         test("Pipe: echte Named Pipe, Anfrage → Dienst → Antwort", () =>

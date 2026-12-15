@@ -36,11 +36,24 @@ public sealed class AppServices
     public ExchangePowerShellOperations CreateExchange(AppConfig cfg, Action? onLearned = null)
     {
         var e = cfg.Exchange;
-        var cred = new ExchangeCredentials(e.UseCurrentUser, e.Username, Store.Reveal(e.PasswordProtected),
+        var user = NormalizeUser(e.Username);
+        var cred = new ExchangeCredentials(e.UseCurrentUser, user, Store.Reveal(e.PasswordProtected),
             string.IsNullOrWhiteSpace(e.Authentication) ? "Kerberos" : e.Authentication);
         var ops = new ExchangePowerShellOperations(cred, new TlsProbe());
         if (onLearned != null) ops.UriLearned += _ => onLearned();
         return ops;
+    }
+
+    /// <summary>
+    /// Kerberos braucht die Domäne: "administrator" -> "administrator@corp.example.de"
+    /// (DNS-Domäne des Rechners – stimmt auch, wenn der Dienst als LocalSystem läuft).
+    /// </summary>
+    public static string? NormalizeUser(string? username)
+    {
+        var user = username?.Trim();
+        if (string.IsNullOrEmpty(user) || user.Contains('\\') || user.Contains('@')) return user;
+        var dns = System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties().DomainName;
+        return string.IsNullOrWhiteSpace(dns) ? Environment.UserDomainName + "\\" + user : user + "@" + dns;
     }
 
     public DeployEngine CreateEngine(AppConfig cfg, Func<OpnSenseNode, string, bool>? confirmHostKey, Action? onLearned = null) =>

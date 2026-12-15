@@ -19,6 +19,7 @@ partial class MainForm
     private void WireServerGrid()
     {
         _gridServers.CellPainting += OnServerCellPainting;
+        UiKit.ShowFullTextOnDoubleClick(_gridServers, this);
         _gridServers.RowPostPaint += OnServerRowPostPaint;
         _gridServers.CellClick += OnServerCellClick;
         _gridServers.CurrentCellDirtyStateChanged += (_, _) =>
