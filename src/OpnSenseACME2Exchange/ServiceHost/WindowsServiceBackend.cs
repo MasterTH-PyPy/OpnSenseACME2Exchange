@@ -34,7 +34,7 @@ public sealed class WindowsServiceBackend : IServiceBackend
         var e = cfg.Exchange;
         return e.UseCurrentUser
             ? ExchangeAdDiscovery.Discover()
-            : ExchangeAdDiscovery.Discover(e.Username, _services.Store.Reveal(e.PasswordProtected));
+            : ExchangeAdDiscovery.Discover(AppServices.NormalizeUser(e.Username), _services.Store.Reveal(e.PasswordProtected));
     }
 
     public RunResult Guard(Func<RunResult> run, bool dryRun) => RunGuard.Execute(run, dryRun);

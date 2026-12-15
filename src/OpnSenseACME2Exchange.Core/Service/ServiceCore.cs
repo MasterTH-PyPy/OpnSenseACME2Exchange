@@ -377,7 +377,8 @@ public sealed class ServiceCore
     {
         using var r = Source(unknown).Resolve(_cfg.Selection, ct);
         CertificateValidator.Result? v = r.Bundle != null
-            ? CertificateValidator.Validate(r.Bundle.Info, OpnSenseCertificateSource.RequiredNames(_cfg.Selection), _clock())
+            ? CertificateValidator.Validate(r.Bundle.Info, OpnSenseCertificateSource.RequiredNames(_cfg.Selection), _clock(),
+                _cfg.Exchange.Servers.Where(x => x.Enabled && !x.MissingInAd).Any(x => !ExchangeVersion.SupportsEccByDefault(x.Version)))
             : null;
         if (r.SourcePath != null) _cfg.Selection.LastKnownPemPath = r.SourcePath;
         return new ResolveResultDto(r.Bundle?.Info, r.SourceNode?.ToString(), r.SourcePath, r.SectionKey,

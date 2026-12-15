@@ -213,7 +213,8 @@ public static class CertificateValidator
         public bool Ok => Errors.Count == 0;
     }
 
-    public static Result Validate(CertificateInfo info, IEnumerable<string> requiredNames, DateTime now)
+    /// <param name="warnEcc">false, wenn alle Zielserver ECC ohne Zusatzkonfiguration können (Exchange SE CU1+).</param>
+    public static Result Validate(CertificateInfo info, IEnumerable<string> requiredNames, DateTime now, bool warnEcc = true)
     {
         var errors = new List<string>();
         var warnings = new List<string>();
@@ -227,8 +228,9 @@ public static class CertificateValidator
 
         if (errors.Count == 0 && (info.NotAfter - now).TotalDays < 7)
             warnings.Add($"Zertifikat läuft in {(info.NotAfter - now).TotalDays:0.#} Tagen ab – ACME-Erneuerung auf der OPNsense prüfen.");
-        if (info.IsEcdsa)
-            warnings.Add("ECDSA-Schlüssel: Exchange unterstützt ECC-Zertifikate nur eingeschränkt bzw. erst nach Aktivierung. Für Exchange im ACME-Client möglichst RSA (2048/4096) wählen.");
+        if (info.IsEcdsa && warnEcc)
+            warnings.Add("ECDSA-Schlüssel: Mindestens ein Zielserver ist älter als Exchange SE CU1 (oder Version unbekannt) – dort sind ECC-Zertifikate " +
+                         "nur nach zusätzlicher Aktivierung nutzbar. Bis alle Server SE CU1+ sind, im ACME-Client möglichst RSA (2048/4096) wählen.");
         if (info.ChainCount == 0)
             warnings.Add("Keine Zwischenzertifikate in der PEM-Datei – Kette muss auf den Exchange-Servern bereits vorhanden sein.");
 

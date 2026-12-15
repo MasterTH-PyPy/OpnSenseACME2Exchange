@@ -136,6 +136,9 @@ public static class AdminActions
         return result.Ok ? 0 : 1;
     }
 
+    [ThreadStatic] private static List<string>? _warnings;
+    private static List<string> Warnings => _warnings ??= new List<string>();
+
     private static (string? Account, string? Password, SecurityIdentifier? Sid) ResolveAccount(AdminRequest req)
     {
         var account = (req.Account ?? "").Trim();
@@ -165,6 +168,9 @@ public static class AdminActions
         }
 
         bool gmsa = account.EndsWith('$');
+        if (gmsa)
+            Warnings.Add($"'{account}' ist ein gMSA/Computerkonto: Exchange erlaubt dafür KEINE Remote-PowerShell. " +
+                         "Der Dienst kann so nur arbeiten, wenn im Reiter Exchange 'Anderes Konto' mit einem Benutzerkonto gesetzt ist.");
         var password = gmsa ? null : req.Password;
         if (!gmsa && string.IsNullOrEmpty(password)) throw new InvalidOperationException("Für ein normales Dienstkonto wird das Passwort benötigt (bei gMSA leer lassen).");
         return (account, password, sid);
@@ -172,8 +178,10 @@ public static class AdminActions
 
     private static void Install(AdminRequest req, AdminResult r)
     {
+        Warnings.Clear();
         var (account, password, sid) = ResolveAccount(req);
         r.Steps.Add(account == null ? "Konto: LocalSystem (Achtung: Exchange-Zugriff dann als Computerkonto!)" : $"Konto: {account} ({sid})");
+        foreach (var w in Warnings) r.Steps.Add("WARNUNG: " + w);
 
         StopIfRunning(r);
         CopyExecutable(req.SourceExe, r);

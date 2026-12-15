@@ -178,7 +178,8 @@ public sealed class DeployEngine
             _cfg.Selection.LastKnownPemPath = lookup.SourcePath;
 
         // 2) Prüfen
-        var validation = CertificateValidator.Validate(bundle.Info, OpnSenseCertificateSource.RequiredNames(_cfg.Selection), _clock());
+        var warnEcc = servers.Any(s => !ExchangeVersion.SupportsEccByDefault(s.Version));
+        var validation = CertificateValidator.Validate(bundle.Info, OpnSenseCertificateSource.RequiredNames(_cfg.Selection), _clock(), warnEcc);
         foreach (var w in validation.Warnings) { result.Warnings.Add(w); Log.Warn(w); }
         if (!validation.Ok)
             throw new InvalidOperationException("Zertifikat ungültig: " + string.Join(" ", validation.Errors));
@@ -238,10 +239,15 @@ public sealed class DeployEngine
     {
         var name = sr.Server;
         var installed = WithRetry(() => _exchange.GetCertificates(server, ct), $"[{name}] Zertifikate abfragen", ct);
-        var current = installed.Where(c => c.HasService("IIS")).OrderByDescending(c => c.NotAfter).FirstOrDefault();
+        if (installed.Count == 0)
+            throw new InvalidOperationException(ActiveCertificate.EmptyListHint);
+
+        // Maßgeblich ist, was IIS wirklich ausliefert – das Kennzeichen W tragen oft mehrere Zertifikate
+        var presentedNow = NeedsIis(services) ? SafeProbe(server, hostname) : null;
+        var current = ActiveCertificate.Find(installed, "IIS", hostname, presentedNow);
         if (current != null) server.CurrentCertificate = $"{current.Thumbprint} bis {current.NotAfter:dd.MM.yyyy}";
 
-        var decision = CertDecision.Decide(cert, installed, services, hostname, _clock());
+        var decision = CertDecision.Decide(cert, installed, services, hostname, _clock(), presentedNow);
         sr.Action = decision.Action switch
         {
             DeployAction.Skip => "Kein Tausch",
@@ -282,7 +288,7 @@ public sealed class DeployEngine
             }
             if (decision.Action == DeployAction.Skip && NeedsIis(services))
             {
-                var presented = SafeProbe(server, hostname);
+                var presented = presentedNow;
                 if (presented != null && !presented.Equals(cert.Thumbprint, StringComparison.OrdinalIgnoreCase))
                 {
                     sr.Outcome = ServerOutcome.Warning;
@@ -300,7 +306,7 @@ public sealed class DeployEngine
             if (_cfg.Exchange.VerifyAfterDeploy && NeedsIis(services) && cert.Covers(hostname)
                 && installed.Any(c => c.Thumbprint.Equals(cert.Thumbprint, StringComparison.OrdinalIgnoreCase)))
             {
-                var presented = SafeProbe(server, hostname);
+                var presented = presentedNow;
                 if (presented != null && !presented.Equals(cert.Thumbprint, StringComparison.OrdinalIgnoreCase))
                 {
                     Log.Warn($"[{name}] IIS präsentiert {presented} statt {cert.Thumbprint} – Selbstheilung: Zertifikat neu binden.");
